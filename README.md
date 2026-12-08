@@ -5,12 +5,13 @@
 Portable desktop viewer for video and images.
 
 **Download:** https://github.com/AzimovIz/micromedia/releases/latest
-(Windows x86_64 and Linux x86_64).
+(Windows x86_64 and Linux x86_64, glibc 2.28+).
 
-> Video playback requires **libmpv**. If mpv is installed on the system, it
-> will be used automatically. Otherwise, place `libmpv.so` (Linux) /
-> `libmpv-2.dll` (Windows) in `appdata/libs/` next to the binary (the archive
-> includes a hint file).
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
+
+> Everything is in one file: libmpv (video playback) is embedded into the
+> binary and unpacked to `appdata/libs/` on first start. If mpv is installed
+> on the system, the system libmpv is used instead.
 
 
 > **If the app is empty** - put your media files into the `media` folder
@@ -90,7 +91,7 @@ media/                # your media files (indexed from here)
 appdata/
   micromedia.db       # SQLite: files, tags, metadata
   thumbnails/         # thumbnail cache
-  libs/               # libmpv.so / libmpv-2.dll (if no system mpv)
+  libs/               # unpacked embedded libmpv
   config.toml         # saved settings
 ```
 
@@ -104,17 +105,29 @@ Rust + [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) (for
 portable glibc 2.17). On Linux you need `libfontconfig-dev`.
 
 ```sh
-# Linux (glibc 2.17)
+# Linux
 cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.17
 # Windows
 cargo zigbuild --release --target x86_64-pc-windows-gnu
 ```
+
+To embed libmpv, set `MICROMEDIA_EMBED_MPV=/path/to/libmpv.so` (or
+`libmpv-2.dll`) at build time. Self-contained libmpv builds come from the
+`libmpv` workflow (`ci/libmpv/`); the `Release` workflow embeds them
+automatically. Without the variable the app looks for libmpv on the system and
+in `appdata/libs/`.
 
 ---
 
 ## Tech stack
 
 Rust · [Slint](https://slint.dev) (GL/femtovg) · [mpv](https://mpv.io) · SQLite (rusqlite).
+
+
+## License
+
+[MIT](LICENSE). Third-party components (Slint, embedded LGPL libmpv/FFmpeg) —
+see [THIRD_PARTY.md](THIRD_PARTY.md).
 
 
 ## Built with Claude

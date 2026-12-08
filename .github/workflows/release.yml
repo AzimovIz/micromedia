@@ -1,9 +1,16 @@
 name: Release
 
 # Ручной запуск: вкладка Actions → Release → «Run workflow».
-# Тег и имя релиза — сегодняшняя дата (UTC), например 2026-07-05.
+# Тег релиза — v<версия из Cargo.toml>-<дата UTC>, например v0.3.0-2026-12-08.
+# libmpv вшивается в оба бинарника; её берём из самого свежего релиза libmpv-*
+# (workflow libmpv.yml) или из указанного во входном параметре.
 on:
   workflow_dispatch:
+    inputs:
+      libmpv_tag:
+        description: "Тег релиза libmpv (пусто — самый свежий libmpv-*)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -38,36 +45,60 @@ jobs:
       - name: Кэш cargo
         uses: Swatinem/rust-cache@v2
 
-      # Linux с glibc 2.17 — максимальная совместимость (портативность «с флешки»).
-      - name: Сборка Linux (glibc 2.17)
-        run: cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.17
+      - name: libmpv для вшивания
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.libmpv_tag }}
+        run: |
+          set -eu
+          TAG="$INPUT_TAG"
+          if [ -z "$TAG" ]; then
+            TAG=$(gh release list --limit 200 --json tagName,createdAt \
+              --jq '[.[] | select(.tagName | startswith("libmpv-"))] | sort_by(.createdAt) | last | .tagName // empty')
+          fi
+          if [ -z "$TAG" ]; then
+            echo "::error::Нет релиза libmpv-*. Сначала запустите workflow libmpv." >&2
+            exit 1
+          fi
+          echo "libmpv: $TAG"
+          echo "LIBMPV_TAG=$TAG" >> "$GITHUB_ENV"
+          gh release download "$TAG" -p libmpv.so -p libmpv-2.dll -D mpv
 
-      - name: Сборка Windows
-        run: cargo zigbuild --release --target x86_64-pc-windows-gnu
+      # Сам бинарник — glibc 2.17; вшитая libmpv требует glibc 2.28 (её минимум
+      # и определяет минимум программы).
+      - name: Сборка Linux (libmpv вшита)
+        run: |
+          MICROMEDIA_EMBED_MPV="$PWD/mpv/libmpv.so" \
+            cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.17
 
-      # Собираем портативные бандлы в раскладке appdata/ рядом с бинарником.
-      # libmpv НЕ бандлим (см. инструкцию ниже — пользователь кладёт его сам).
+      - name: Сборка Windows (libmpv вшита)
+        run: |
+          MICROMEDIA_EMBED_MPV="$PWD/mpv/libmpv-2.dll" \
+            cargo zigbuild --release --target x86_64-pc-windows-gnu
+
+      # Портативные архивы: один бинарник (libmpv внутри) + документы.
       - name: Упаковка
         run: |
           set -eu
-          VERSION="$(date -u +%Y-%m-%d)"
+          APP_VER=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          VERSION="v$APP_VER-$(date -u +%Y-%m-%d)"
+          echo "APP_VER=$APP_VER" >> "$GITHUB_ENV"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
-          LIN="micromedia-$VERSION-linux-x86_64"
-          WIN="micromedia-$VERSION-windows-x86_64"
+          LIN="micromedia-$APP_VER-linux-x86_64"
+          WIN="micromedia-$APP_VER-windows-x86_64"
+          echo "LIN=$LIN" >> "$GITHUB_ENV"
+          echo "WIN=$WIN" >> "$GITHUB_ENV"
 
-          mkdir -p "dist/$LIN/appdata/libs" "dist/$WIN/appdata/libs"
+          mkdir -p "dist/$LIN" "dist/$WIN"
 
           cp target/x86_64-unknown-linux-gnu/release/micromedia "dist/$LIN/"
           cp target/x86_64-pc-windows-gnu/release/micromedia.exe "dist/$WIN/"
 
-          printf 'Положите libmpv.so в appdata/libs/ (рядом с бинарником micromedia).\nПодойдёт libmpv.so / libmpv.so.2 из вашего дистрибутива (пакет libmpv2 / libmpv).\n' \
-            > "dist/$LIN/appdata/libs/ПОЛОЖИТЕ_СЮДА_libmpv.txt"
-          printf 'Положите libmpv-2.dll в appdata/libs/ (рядом с micromedia.exe).\nСкачать: официальные сборки mpv для Windows (в архиве есть libmpv-2.dll).\n' \
-            > "dist/$WIN/appdata/libs/ПОЛОЖИТЕ_СЮДА_libmpv.txt"
-
-          cp FEATURES.MD "dist/$LIN/" 2>/dev/null || true
-          cp FEATURES.MD "dist/$WIN/" 2>/dev/null || true
+          for d in "dist/$LIN" "dist/$WIN"; do
+            cp LICENSE THIRD_PARTY.md "$d/"
+            cp FEATURES.MD "$d/" 2>/dev/null || true
+          done
 
           tar -C dist -czf "$LIN.tar.gz" "$LIN"
           ( cd dist && zip -r "../$WIN.zip" "$WIN" )
@@ -80,13 +111,14 @@ jobs:
           # Идемпотентно: если релиз/тег с этой датой уже есть — пересоздаём.
           gh release delete "$VERSION" --yes --cleanup-tag 2>/dev/null || true
           {
-            printf 'Автосборка MicroMedia от %s (Linux glibc 2.17 + Windows x86_64).\n\n' "$VERSION"
-            printf 'Если на устройстве не установлен MPV плеер, то перед запуском положите libmpv в appdata/libs/ (см. файл-подсказку в архиве):\n'
-            printf -- '- Linux: libmpv.so (пакет libmpv2 / libmpv)\n'
-            printf -- '- Windows: libmpv-2.dll (из официальной сборки mpv)\n'
+            printf 'MicroMedia %s — автосборка от %s (Linux x86_64 glibc >= 2.28, Windows x86_64).\n\n' "$APP_VER" "$(date -u +%Y-%m-%d)"
+            printf 'Достаточно одного файла: libmpv вшита в бинарник и при первом запуске '
+            printf 'распаковывается в appdata/libs/. Если mpv установлен в системе — используется он.\n\n'
+            printf 'Лицензия: MIT. Вшитая libmpv — LGPL-2.1-or-later, исходники: релиз %s ' "$LIBMPV_TAG"
+            printf '(см. THIRD_PARTY.md в архиве).\n'
           } > release-notes.md
           gh release create "$VERSION" \
-            --title "$VERSION" \
+            --title "MicroMedia $APP_VER ($(date -u +%Y-%m-%d))" \
             --notes-file release-notes.md \
-            "micromedia-$VERSION-linux-x86_64.tar.gz" \
-            "micromedia-$VERSION-windows-x86_64.zip"
+            "$LIN.tar.gz" \
+            "$WIN.zip"

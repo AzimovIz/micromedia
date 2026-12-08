@@ -169,6 +169,10 @@ impl Mpv {
             // Разумные дефолты для встроенного плеера.
             mpv.set_option("terminal", "no");
             mpv.set_option("msg-level", "all=warn");
+            // Диагностика: полный лог mpv в файл (терминальный вывод выключен).
+            if let Ok(p) = std::env::var("MICROMEDIA_MPV_LOG") {
+                mpv.set_option("log-file", &p);
+            }
             mpv.set_option("keep-open", "yes");
             // Демукс-кэш в RAM: по умолчанию mpv кэширует только сетевые потоки,
             // а локальные файлы читает напрямую — на медленной флешке это даёт
@@ -514,7 +518,20 @@ pub(crate) fn open_libmpv() -> Result<Library, String> {
         }
     }
 
-    // 3. Бандл рядом с бинарником (портативный режим «с флешки»).
+    // 3. Вшитая в бинарник (релизная сборка): распаковываем и грузим. Идёт до
+    //    appdata/libs, чтобы старый libmpv, оставшийся на флешке от прошлых
+    //    версий, не перехватывал загрузку. Подменить её можно через MICROMEDIA_MPV.
+    #[cfg(embedded_mpv)]
+    match embedded::extract() {
+        Ok(path) => {
+            log_source_once(&format!("вшитый libmpv: {}", path.display()));
+            return unsafe { Library::new(&path) }
+                .map_err(|e| format!("не удалось загрузить {}: {e}", path.display()));
+        }
+        Err(e) => log::warn!("Вшитый libmpv: {e}"),
+    }
+
+    // 4. Бандл рядом с бинарником (портативный режим «с флешки»).
     if let Some(path) = find_libmpv() {
         log_source_once(&format!("libmpv из бандла: {}", path.display()));
         return unsafe { Library::new(&path) }
@@ -524,6 +541,101 @@ pub(crate) fn open_libmpv() -> Result<Library, String> {
     Err("libmpv не найдена. Установите mpv в систему или положите libmpv.so \
          (Linux) / libmpv-2.dll (Windows) в appdata/libs/ рядом с бинарником."
         .to_string())
+}
+
+/// libmpv, вшитая в бинарник через `build.rs` (`MICROMEDIA_EMBED_MPV`).
+#[cfg(embedded_mpv)]
+mod embedded {
+    use std::path::{Path, PathBuf};
+    use std::sync::OnceLock;
+
+    static BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libmpv.bin"));
+    const HASH: &str = include_str!(concat!(env!("OUT_DIR"), "/libmpv.hash"));
+    const PREFIX: &str = "libmpv-embedded-";
+    #[cfg(target_os = "windows")]
+    const EXT: &str = ".dll";
+    #[cfg(not(target_os = "windows"))]
+    const EXT: &str = ".so";
+
+    /// Распаковывает библиотеку (один раз за процесс — превью-воркеры зовут
+    /// загрузку параллельно) и возвращает путь к ней.
+    pub fn extract() -> Result<PathBuf, String> {
+        static PATH: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+        PATH.get_or_init(|| {
+            let name = format!("{PREFIX}{HASH}{EXT}");
+            // Сначала appdata/libs рядом с бинарником (флешка), если там нельзя
+            // писать — временный каталог системы.
+            let mut errors = Vec::new();
+            for dir in candidate_dirs() {
+                match write_once(&dir, &name) {
+                    Ok(p) => return Ok(p),
+                    Err(e) => errors.push(format!("{}: {e}", dir.display())),
+                }
+            }
+            Err(format!("не удалось распаковать: {}", errors.join("; ")))
+        })
+        .clone()
+    }
+
+    fn candidate_dirs() -> Vec<PathBuf> {
+        let mut dirs = vec![crate::paths::Paths::resolve().libs];
+        dirs.push(std::env::temp_dir().join("micromedia"));
+        dirs
+    }
+
+    fn write_once(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+        let path = dir.join(name);
+        // Уже распакована этой же версией (имя содержит хэш) — проверяем только
+        // размер, на случай оборванной записи.
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() == BYTES.len() as u64) {
+            return Ok(path);
+        }
+        std::fs::create_dir_all(dir)?;
+        // Пишем во временный файл и переименовываем: другой процесс (второй
+        // экземпляр программы) не увидит недописанную библиотеку.
+        let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, BYTES)?;
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            // На Windows rename поверх загруженной DLL не пройдёт — но раз файл
+            // там уже есть и полный, его и используем.
+            if !std::fs::metadata(&path).is_ok_and(|m| m.len() == BYTES.len() as u64) {
+                return Err(e);
+            }
+        }
+        cleanup_old(dir, name);
+        Ok(path)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        // dlopen здесь не проверяем: он требует звуковых библиотек системы
+        // (libpulse/libasound), которых нет в headless-окружениях. Загрузку
+        // проверяет скрипт сборки libmpv (ci/libmpv/build-linux.sh).
+        fn extract_is_complete_and_idempotent() {
+            let a = super::extract().expect("распаковка");
+            let b = super::extract().expect("повторный вызов");
+            assert_eq!(a, b);
+            assert_eq!(std::fs::read(&a).expect("чтение"), super::BYTES);
+        }
+    }
+
+    /// Удаляет распакованные библиотеки прошлых версий.
+    fn cleanup_old(dir: &Path, keep: &str) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            if n.starts_with(PREFIX) && n != keep && !n.ends_with(".tmp") {
+                // Может быть занята другим запущенным экземпляром (Windows) —
+                // тогда просто остаётся до следующего раза.
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
 }
 
 /// Логирует выбранный источник libmpv один раз за процесс (превью-воркеры грузят

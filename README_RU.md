@@ -3,11 +3,13 @@
 Портативный десктопный просмотрщик видео и изображений.
 
 **Скачать:** https://github.com/AzimovIz/micromedia/releases/latest
-(Windows x86_64 и Linux x86_64).
+(Windows x86_64 и Linux x86_64, glibc 2.28+).
 
-> Для воспроизведения видео нужна **libmpv**. Если mpv установлен в системе —
-> берётся он. Иначе положите `libmpv.so` (Linux) / `libmpv-2.dll` (Windows) в
-> `appdata/libs/` рядом с бинарником (в архиве есть файл-подсказка).
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
+
+> Всё в одном файле: libmpv (воспроизведение видео) вшита в бинарник и при
+> первом запуске распаковывается в `appdata/libs/`. Если mpv установлен в
+> системе — используется системная libmpv.
 
 
 > **Если в программе пусто** - положите свои медиа в папку `media` рядом 
@@ -83,7 +85,7 @@ media/                # ваши медиафайлы (индексируютс�
 appdata/
   micromedia.db       # SQLite: файлы, теги, метаданные
   thumbnails/         # кэш миниатюр
-  libs/               # libmpv.so / libmpv-2.dll (если нет системного mpv)
+  libs/               # распакованная вшитая libmpv
   config.toml         # сохранённые настройки
 ```
 
@@ -97,17 +99,28 @@ Rust + [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) (для
 переносимого glibc 2.17). На Linux нужен `libfontconfig-dev`.
 
 ```sh
-# Linux (glibc 2.17)
+# Linux
 cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.17
 # Windows
 cargo zigbuild --release --target x86_64-pc-windows-gnu
 ```
+
+Чтобы вшить libmpv, при сборке задайте `MICROMEDIA_EMBED_MPV=/путь/к/libmpv.so`
+(или `libmpv-2.dll`). Самодостаточные сборки libmpv делает workflow `libmpv`
+(`ci/libmpv/`), workflow `Release` вшивает их автоматически. Без переменной
+программа ищет libmpv в системе и в `appdata/libs/`.
 
 ---
 
 ## Технологии
 
 Rust · [Slint](https://slint.dev) (GL/femtovg) · [mpv](https://mpv.io) · SQLite (rusqlite).
+
+
+## Лицензия
+
+[MIT](LICENSE). Сторонние компоненты (Slint, вшитая LGPL-сборка libmpv/FFmpeg) —
+см. [THIRD_PARTY.md](THIRD_PARTY.md).
 
 
 ## Создано с помощью Claude
