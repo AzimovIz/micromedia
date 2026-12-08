@@ -97,7 +97,7 @@ pub fn reindex(db_path: &Path, media: &Path, thumbs: &Path, on_update: impl Fn()
 
             let src = media.join(&rel);
             let dst = thumbs.join(format!("{id}.jpg"));
-            let res: Result<(Option<f64>, Option<(i64, i64)>), String> = match mt {
+            let res: Result<crate::videothumb::VideoInfo, String> = match mt {
                 MediaType::Image => make_image_thumb(&src, &dst).map(|_| (None, None)),
                 MediaType::Video => {
                     crate::videothumb::generate(&src, &dst, VIDEO_THUMB_PERCENT, THUMB_MAX)

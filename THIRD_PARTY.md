@@ -44,7 +44,7 @@ and loaded dynamically. You can use your own build of libmpv instead:
 The complete corresponding source code of all components and the build scripts
 are published as assets of each `libmpv-*` release
 (`libmpv-sources.tar.gz`,
-`build-*.sh`, `versions.sh`).
+`build-*.sh`, `common.sh`).
 
 ## Rust crates
 

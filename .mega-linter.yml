@@ -1,0 +1,20 @@
+# Настройки MegaLinter (workflow .github/workflows/mega-linter.yml).
+# Справка: https://megalinter.io/latest/config-file/
+
+# clippy (RUST_CLIPPY) собирает зависимости, а Slint тянет fontconfig через
+# pkg-config — в образе MegaLinter их нет. Ставим перед запуском линтеров
+# (образ на Alpine; ветка apt-get — на случай смены базового образа).
+PRE_COMMANDS:
+  - command: >-
+      if command -v apk >/dev/null; then apk add --no-cache pkgconf fontconfig-dev;
+      else apt-get update && apt-get install -y --no-install-recommends pkg-config libfontconfig-dev; fi
+    cwd: root
+
+# Поиск копипасты — как подсказка, а не ошибка: короткие похожие куски
+# (обработчики UI, SQL-запросы) встречаются естественно. Отчёт остаётся
+# в артефакте megalinter-reports.
+DISABLE_ERRORS_LINTERS:
+  - COPYPASTE_JSCPD
+
+# Сторонние бинарники и результаты сборки не проверяем.
+FILTER_REGEX_EXCLUDE: '(^|/)(target|libs2|appdata|megalinter-reports)/'

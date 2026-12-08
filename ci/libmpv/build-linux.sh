@@ -17,8 +17,8 @@ set -euo pipefail
 OUT="${1:-/work/out}"
 JOBS="${JOBS:-$(nproc)}"
 
-# shellcheck source=versions.sh
-source "$(dirname "$0")/versions.sh"
+# shellcheck source-path=SCRIPTDIR source=common.sh
+source "$(dirname "$0")/common.sh"
 PREFIX=/tmp/mm-prefix
 mkdir -p "$PREFIX" "$OUT"
 
@@ -34,6 +34,7 @@ export CXXFLAGS="-O2 -fPIC"
 
 MESON_STATIC=(--prefix "$PREFIX" --libdir lib --buildtype release
               --default-library static -Db_staticpic=true)
+BUILD_SUBDIR=build
 
 # ---- Исходники ---------------------------------------------------------------
 fetch_all
@@ -42,33 +43,7 @@ fetch_all
 (cd "$SRC/zlib" && ./configure --prefix="$PREFIX" --libdir="$PREFIX/lib" --static \
     && make -j"$JOBS" && make install) >/dev/null
 
-meson_build() { # meson_build <dir> [опции...]
-    local dir=$1; shift
-    meson setup "$SRC/$dir/build" "$SRC/$dir" "${MESON_STATIC[@]}" "$@"
-    ninja -C "$SRC/$dir/build" -j"$JOBS"
-    ninja -C "$SRC/$dir/build" install
-}
-
-meson_build dav1d -Denable_tools=false -Denable_tests=false -Denable_examples=false
-meson_build freetype -Dharfbuzz=disabled -Dpng=disabled -Dbzip2=disabled \
-    -Dbrotli=disabled -Dzlib=disabled
-meson_build fribidi -Ddocs=false -Dtests=false -Dbin=false
-meson_build harfbuzz -Dfreetype=enabled -Dglib=disabled -Dgobject=disabled \
-    -Dcairo=disabled -Dicu=disabled -Dtests=disabled -Ddocs=disabled \
-    -Dutilities=disabled -Dintrospection=disabled
-meson_build libass -Dfontconfig=enabled -Dasm=enabled -Dtest=disabled \
-    -Dprofile=disabled -Dfuzz=disabled
-meson_build placebo -Dvulkan=disabled -Dopengl=enabled -Dd3d11=disabled \
-    -Dglslang=disabled -Dshaderc=disabled -Dlcms=disabled -Ddovi=disabled \
-    -Dlibdovi=disabled -Dunwind=disabled -Dxxhash=disabled \
-    -Ddemos=false -Dtests=false
-
-# libplacebo и harfbuzz частично на C++, а их .pc не говорят об этом линкеру:
-# mpv линкуется как C-проект, и без -lstdc++ в .so остаются неразрешённые
-# символы (std::from_chars). С prefer-static libstdc++ вшивается целиком.
-for pc in libplacebo harfbuzz; do
-    sed -i 's/^Libs: \(.*\)$/Libs: \1 -lstdc++/' "$PREFIX/lib/pkgconfig/$pc.pc"
-done
+build_meson_deps -Dfontconfig=enabled
 
 # FFmpeg: LGPL (без --enable-gpl/--enable-nonfree), только то, что нужно для
 # воспроизведения локальных файлов. --disable-autodetect выключает и потоки —

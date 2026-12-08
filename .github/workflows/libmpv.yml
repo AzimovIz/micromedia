@@ -2,7 +2,7 @@ name: libmpv
 
 # Сборка самодостаточной libmpv (Linux + Windows) для вшивания в MicroMedia.
 # Ручной запуск: вкладка Actions → libmpv → «Run workflow». Нужен только при
-# обновлении mpv/ffmpeg (версии — в ci/libmpv/versions.sh).
+# обновлении mpv/ffmpeg (версии — в ci/libmpv/common.sh).
 #
 # Результат — релиз с тегом libmpv-<дата>: libmpv.so, libmpv-2.dll, исходники
 # всех компонентов (для LGPL) и скрипты сборки. Workflow Release берёт самый
@@ -52,7 +52,7 @@ jobs:
           set -eu
           TAG="libmpv-$(date -u +%Y-%m-%d)"
           L=libmpv-linux; W=libmpv-windows
-          # Исходники одинаковые (общий versions.sh) — публикуем один архив.
+          # Исходники одинаковые (общий common.sh) — публикуем один архив.
           cmp -s "$L/VERSIONS.txt" "$W/VERSIONS.txt"
           {
             printf 'Самодостаточная libmpv для вшивания в MicroMedia.\n\n'
@@ -60,10 +60,10 @@ jobs:
             printf -- '- Windows x86_64: libmpv-2.dll (только системные DLL)\n\n'
             printf 'Версии: %s\n\n' "$(tr '\n' ' ' < $L/VERSIONS.txt)"
             printf 'Лицензия: LGPL-2.1-or-later (mpv -Dgpl=false, FFmpeg без --enable-gpl). '
-            printf 'Исходники всех компонентов: libmpv-sources.tar.gz; сборка: build-*.sh + versions.sh.\n'
+            printf 'Исходники всех компонентов: libmpv-sources.tar.gz; сборка: build-*.sh + common.sh.\n'
           } > notes.md
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" --title "$TAG" --notes-file notes.md --latest=false \
             "$L/libmpv.so" "$W/libmpv-2.dll" \
             "$L/libmpv-sources.tar.gz" "$L/VERSIONS.txt" \
-            "$L/build-linux.sh" "$W/build-windows.sh" "$L/versions.sh"
+            "$L/build-linux.sh" "$W/build-windows.sh" "$L/common.sh"

@@ -59,6 +59,9 @@ unsafe fn s<T: Copy>(lib: &Library, n: &[u8]) -> Result<T, String> {
     Ok(*sym)
 }
 
+/// Сведения о видео: длительность (сек) и разрешение (width, height).
+pub type VideoInfo = (Option<f64>, Option<(i64, i64)>);
+
 /// Делает миниатюру `out_jpg` (вписанную в `max`×`max`) из кадра `video` на
 /// позиции `seek_percent`%. Возвращает `(длительность сек, (width, height))` —
 /// оба поля опциональны (mpv мог не отдать значение). Разрешение читаем здесь же,
@@ -68,7 +71,7 @@ pub fn generate(
     out_jpg: &Path,
     seek_percent: u32,
     max: u32,
-) -> Result<(Option<f64>, Option<(i64, i64)>), String> {
+) -> Result<VideoInfo, String> {
     let lib = crate::mpv::open_libmpv()?;
 
     unsafe {
@@ -236,63 +239,95 @@ pub fn generate(
     }
 }
 
+/// Headless-инстанс mpv для быстрых запросов свойств файла (без вывода видео
+/// и звука). Хэндл закрывается в `Drop`; `_lib` держит библиотеку загруженной,
+/// пока живут указатели на её функции.
+struct Probe {
+    _lib: Library,
+    h: *mut MpvHandle,
+    destroy: FnDestroy,
+    get_prop: FnGetProp,
+    wait_event: FnWaitEvent,
+}
+
+impl Probe {
+    /// Создаёт mpv на паузе и начинает загрузку `video`.
+    fn open(video: &Path) -> Option<Self> {
+        let lib = crate::mpv::open_libmpv().ok()?;
+        unsafe {
+            let create: FnCreate = s(&lib, b"mpv_create\0").ok()?;
+            let init: FnInit = s(&lib, b"mpv_initialize\0").ok()?;
+            let set_opt: FnSetOpt = s(&lib, b"mpv_set_option_string\0").ok()?;
+            let command: FnCommand = s(&lib, b"mpv_command\0").ok()?;
+            let probe = Probe {
+                destroy: s(&lib, b"mpv_terminate_destroy\0").ok()?,
+                get_prop: s(&lib, b"mpv_get_property\0").ok()?,
+                wait_event: s(&lib, b"mpv_wait_event\0").ok()?,
+                h: create(),
+                _lib: lib,
+            };
+            if probe.h.is_null() {
+                return None;
+            }
+            for (k, v) in [
+                ("vo", "null"),
+                ("hwdec", "no"),
+                ("audio", "no"),
+                ("terminal", "no"),
+                ("msg-level", "all=no"),
+                ("pause", "yes"),
+            ] {
+                let (k, v) = (CString::new(k).ok()?, CString::new(v).ok()?);
+                set_opt(probe.h, k.as_ptr(), v.as_ptr());
+            }
+            if init(probe.h) < 0 {
+                return None;
+            }
+            let cmd = CString::new("loadfile").ok()?;
+            let file = CString::new(video.to_string_lossy().as_ref()).ok()?;
+            let args: [*const c_char; 3] = [cmd.as_ptr(), file.as_ptr(), std::ptr::null()];
+            if command(probe.h, args.as_ptr()) < 0 {
+                return None;
+            }
+            Some(probe)
+        }
+    }
+
+    /// Ждёт событие до `timeout` секунд; `None` — событий не было.
+    fn next_event(&self, timeout: f64) -> Option<c_int> {
+        let ev = unsafe { (self.wait_event)(self.h, timeout) };
+        (!ev.is_null()).then(|| unsafe { (*ev).event_id })
+    }
+
+    fn f64(&self, name: &str) -> Option<f64> {
+        unsafe { get_f64(self.get_prop, self.h, name) }
+    }
+
+    fn i64(&self, name: &str) -> Option<i64> {
+        unsafe { get_i64(self.get_prop, self.h, name) }
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        if !self.h.is_null() {
+            unsafe { (self.destroy)(self.h) }
+        }
+    }
+}
+
 /// Быстрое определение длительности видео (сек) без рендера кадра.
 pub fn probe_duration(video: &Path) -> Option<f64> {
-    let lib = crate::mpv::open_libmpv().ok()?;
-    unsafe {
-        let create: FnCreate = s(&lib, b"mpv_create\0").ok()?;
-        let init: FnInit = s(&lib, b"mpv_initialize\0").ok()?;
-        let destroy: FnDestroy = s(&lib, b"mpv_terminate_destroy\0").ok()?;
-        let set_opt: FnSetOpt = s(&lib, b"mpv_set_option_string\0").ok()?;
-        let command: FnCommand = s(&lib, b"mpv_command\0").ok()?;
-        let get_prop: FnGetProp = s(&lib, b"mpv_get_property\0").ok()?;
-        let wait_event: FnWaitEvent = s(&lib, b"mpv_wait_event\0").ok()?;
-
-        let h = create();
-        if h.is_null() {
-            return None;
+    let probe = Probe::open(video)?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        match probe.next_event(0.2) {
+            Some(EV_FILE_LOADED) => return probe.f64("duration"),
+            Some(EV_END_FILE | EV_SHUTDOWN) => return None,
+            _ => {}
         }
-        let setopt = |k: &str, v: &str| {
-            if let (Ok(ck), Ok(cv)) = (CString::new(k), CString::new(v)) {
-                set_opt(h, ck.as_ptr(), cv.as_ptr());
-            }
-        };
-        setopt("vo", "null");
-        setopt("audio", "no");
-        setopt("terminal", "no");
-        setopt("msg-level", "all=no");
-        setopt("pause", "yes");
-        if init(h) < 0 {
-            destroy(h);
-            return None;
-        }
-        let cmd = CString::new("loadfile").ok()?;
-        let file = CString::new(video.to_string_lossy().as_ref()).ok()?;
-        let args: [*const c_char; 3] = [cmd.as_ptr(), file.as_ptr(), std::ptr::null()];
-        if command(h, args.as_ptr()) < 0 {
-            destroy(h);
-            return None;
-        }
-
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut dur = None;
-        while Instant::now() < deadline {
-            let ev = wait_event(h, 0.2);
-            if ev.is_null() {
-                continue;
-            }
-            match (*ev).event_id {
-                EV_FILE_LOADED => {
-                    dur = get_f64(get_prop, h, "duration");
-                    break;
-                }
-                EV_END_FILE | EV_SHUTDOWN => break,
-                _ => {}
-            }
-        }
-        destroy(h);
-        dur
     }
+    None
 }
 
 /// Разрешение видео (width, height) в пикселях, без рендера кадра.
@@ -301,73 +336,28 @@ pub fn probe_duration(video: &Path) -> Option<f64> {
 /// отсутствии — «сырые» `width`/`height`. После FILE_LOADED значения ещё могут
 /// быть нулевыми, пока не инициализировался видеотрек, поэтому опрашиваем в цикле.
 pub fn probe_resolution(video: &Path) -> Option<(i64, i64)> {
-    let lib = crate::mpv::open_libmpv().ok()?;
-    unsafe {
-        let create: FnCreate = s(&lib, b"mpv_create\0").ok()?;
-        let init: FnInit = s(&lib, b"mpv_initialize\0").ok()?;
-        let destroy: FnDestroy = s(&lib, b"mpv_terminate_destroy\0").ok()?;
-        let set_opt: FnSetOpt = s(&lib, b"mpv_set_option_string\0").ok()?;
-        let command: FnCommand = s(&lib, b"mpv_command\0").ok()?;
-        let get_prop: FnGetProp = s(&lib, b"mpv_get_property\0").ok()?;
-        let wait_event: FnWaitEvent = s(&lib, b"mpv_wait_event\0").ok()?;
-
-        let h = create();
-        if h.is_null() {
-            return None;
+    let probe = Probe::open(video)?;
+    let dim = |display: &str, raw: &str| {
+        probe
+            .i64(display)
+            .filter(|&v| v > 0)
+            .or_else(|| probe.i64(raw).filter(|&v| v > 0))
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut loaded = false;
+    while Instant::now() < deadline {
+        match probe.next_event(0.2) {
+            Some(EV_FILE_LOADED) => loaded = true,
+            Some(EV_END_FILE | EV_SHUTDOWN) => return None,
+            _ => {}
         }
-        let setopt = |k: &str, v: &str| {
-            if let (Ok(ck), Ok(cv)) = (CString::new(k), CString::new(v)) {
-                set_opt(h, ck.as_ptr(), cv.as_ptr());
-            }
-        };
-        setopt("vo", "null");
-        setopt("hwdec", "no");
-        setopt("audio", "no");
-        setopt("terminal", "no");
-        setopt("msg-level", "all=no");
-        setopt("pause", "yes");
-        if init(h) < 0 {
-            destroy(h);
-            return None;
-        }
-        let cmd = CString::new("loadfile").ok()?;
-        let file = CString::new(video.to_string_lossy().as_ref()).ok()?;
-        let args: [*const c_char; 3] = [cmd.as_ptr(), file.as_ptr(), std::ptr::null()];
-        if command(h, args.as_ptr()) < 0 {
-            destroy(h);
-            return None;
-        }
-
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut res = None;
-        let mut loaded = false;
-        while Instant::now() < deadline {
-            let ev = wait_event(h, 0.2);
-            if !ev.is_null() {
-                match (*ev).event_id {
-                    EV_FILE_LOADED => loaded = true,
-                    EV_END_FILE | EV_SHUTDOWN => break,
-                    _ => {}
-                }
-            }
-            if loaded {
-                let mut w = get_i64(get_prop, h, "dwidth").filter(|&v| v > 0);
-                if w.is_none() {
-                    w = get_i64(get_prop, h, "width").filter(|&v| v > 0);
-                }
-                let mut hh = get_i64(get_prop, h, "dheight").filter(|&v| v > 0);
-                if hh.is_none() {
-                    hh = get_i64(get_prop, h, "height").filter(|&v| v > 0);
-                }
-                if let (Some(w), Some(hh)) = (w, hh) {
-                    res = Some((w, hh));
-                    break;
-                }
+        if loaded {
+            if let (Some(w), Some(h)) = (dim("dwidth", "width"), dim("dheight", "height")) {
+                return Some((w, h));
             }
         }
-        destroy(h);
-        res
     }
+    None
 }
 
 unsafe fn get_i64(f: FnGetProp, h: *mut MpvHandle, name: &str) -> Option<i64> {
@@ -403,4 +393,24 @@ fn fit(w: u32, h: u32, max: u32) -> (u32, u32) {
 
 fn align64(n: usize) -> usize {
     (n + 63) & !63
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ручной тест на настоящем видео:
+    /// `MICROMEDIA_TEST_VIDEO=<файл> cargo test -- --ignored probes_real_video`
+    #[test]
+    #[ignore = "нужны libmpv и видеофайл (MICROMEDIA_TEST_VIDEO)"]
+    fn probes_real_video() {
+        let video = std::env::var("MICROMEDIA_TEST_VIDEO").expect("MICROMEDIA_TEST_VIDEO");
+        let video = Path::new(&video);
+        let dur = probe_duration(video);
+        let res = probe_resolution(video);
+        println!("duration={dur:?} resolution={res:?}");
+        assert!(dur.is_some_and(|d| d > 0.0));
+        assert!(res.is_some_and(|(w, h)| w > 0 && h > 0));
+        assert!(probe_duration(&video.with_extension("nope")).is_none());
+    }
 }
